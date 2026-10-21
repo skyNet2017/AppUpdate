@@ -1,0 +1,78 @@
+// ==============================================================================
+// 统一应用签名配置脚本 (sign.gradle)
+// 1. 签名文件固定存放于根目录 ks/app.jks
+// 2. 密码、别名等敏感信息从根目录 local.properties 中读取
+// 3. 自动匹配本工程中所有 application 类型的 module，将 debug 和 release 配置为相同的签名
+// ==============================================================================
+
+def getKeystoreProperty(Properties props, String... candidateKeys) {
+    for (String key : candidateKeys) {
+        def val = props.getProperty(key)
+        if (val != null && !val.trim().isEmpty()) {
+            return val.trim()
+        }
+    }
+    return null
+}
+
+def setupApplicationSigning(Project targetProject) {
+    targetProject.plugins.withId('com.android.application') {
+        File ksFile = new File(rootDir, 'ks/app.jks')
+        File localPropertiesFile = new File(rootDir, 'local.properties')
+
+        Properties localProps = new Properties()
+        if (localPropertiesFile.exists()) {
+            localPropertiesFile.withInputStream { is ->
+                localProps.load(is)
+            }
+        }
+
+        String storePass = getKeystoreProperty(localProps, 'storePassword', 'store_password', 'STORE_PASSWORD', 'keystore_password')
+        String alias = getKeystoreProperty(localProps, 'keyAlias', 'key_alias', 'KEY_ALIAS', 'alias')
+        String keyPass = getKeystoreProperty(localProps, 'keyPassword', 'key_password', 'KEY_PASSWORD') ?: storePass
+
+        if (!ksFile.exists()) {
+            println "[sign.gradle] [WARN] 未找到签名文件: ${ksFile.absolutePath}，跳过模块 [${targetProject.name}] 的签名配置"
+            return
+        }
+
+        if (!storePass || !alias) {
+            println "[sign.gradle] [WARN] local.properties 中缺少 storePassword 或 keyAlias 配置，跳过模块 [${targetProject.name}] 的签名配置"
+            return
+        }
+
+        targetProject.android {
+            signingConfigs {
+                appSigning {
+                    storeFile ksFile
+                    storePassword storePass
+                    keyAlias alias
+                    keyPassword keyPass
+                    v1SigningEnabled true
+                    v2SigningEnabled true
+                }
+            }
+
+            buildTypes {
+                debug {
+                    signingConfig signingConfigs.appSigning
+                }
+                release {
+                    signingConfig signingConfigs.appSigning
+                }
+            }
+
+            // 对所有当前及新增的 buildType 生效相同签名
+            buildTypes.all { buildType ->
+                buildType.signingConfig = signingConfigs.appSigning
+            }
+        }
+
+        println "[sign.gradle] 成功为 application 模块 [${targetProject.name}] 配置统一签名 (debug & release) -> ks: ks/app.jks, alias: ${alias}"
+    }
+}
+
+// 遍历当前工程所有模块进行统一配置
+allprojects { project ->
+    setupApplicationSigning(project)
+}

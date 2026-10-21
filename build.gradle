@@ -18,7 +18,7 @@ buildscript {
         versionCode = '2.0.00'
         isPublisToLocal=true
     }
-
+    apply from: 'sign.gradle'
 
     ext.kotlin_version = '1.6.21'//1.6.21
     ext.novoda_version = '0.4.0'

@@ -1,9 +1,23 @@
+import groovy.json.JsonOutput
 import groovy.json.JsonSlurper
 
 //基于蒲公英app内测分发平台:
 // 在local.properties里配置pyger_api_key=xxx 和 pyger_app_key=yyyy,
 // 即可在gradle面板对应module里的task/uploadApk/里找到一键发布按钮
 //发布的app自带更新弹窗功能
+//
+// Release 上传前可选加固（XopProtector protect-server，仅 release）：
+//   流程：assemble（须已用正式证签名）→ 加固（不传 keystore）→ 本机 apksigner 再签 → 上传
+//   protect_enabled=true
+//   protect_endpoint=http://127.0.0.1:18052
+//   protect_mode=local          # local=同机路径直传；upload=上传文件再下载结果
+//   protect_token=              # 可选
+//   protect_profile=balanced
+//   protect_timeout_ms=1800000
+//   本机再签复用 sign.gradle：ks/app.jks + storePassword / keyAlias / keyPassword
+//   （也可用 protect_keystore 等覆盖）
+//
+// upload 任务：assemble →（仅 release）加固 → 本机签名 → 上传蒲公英。
 
 // 先从gradle.properties里取,没有再从local.properties里取.
 def apiKey(){
@@ -39,6 +53,424 @@ def getFromLocalProperties(String key){
     }
     return null
 
+}
+
+def propOrLocal(String key) {
+    try {
+        def v = rootProject.hasProperty(key) ? rootProject.property(key) : null
+        if (v != null && v.toString().trim()) {
+            return v.toString().trim()
+        }
+    } catch (Throwable ignored) {
+    }
+    try {
+        def v = project.hasProperty(key) ? project.property(key) : null
+        if (v != null && v.toString().trim()) {
+            return v.toString().trim()
+        }
+    } catch (Throwable ignored) {
+    }
+    return getFromLocalProperties(key)
+}
+
+def protectEnabled() {
+    def v = propOrLocal("protect_enabled")
+    return v != null && ("true".equalsIgnoreCase(v) || "1".equals(v))
+}
+
+def protectEndpoint() {
+    def v = propOrLocal("protect_endpoint")
+    if (v == null || v.isEmpty()) {
+        return "http://127.0.0.1:18052"
+    }
+    while (v.endsWith("/")) {
+        v = v.substring(0, v.length() - 1)
+    }
+    return v
+}
+
+def protectMode() {
+    def v = propOrLocal("protect_mode")
+    if (v == null || v.isEmpty()) {
+        return "local"
+    }
+    v = v.trim().toLowerCase()
+    if (v != "local" && v != "upload") {
+        throw new RuntimeException("protect_mode 仅支持 local 或 upload，当前: " + v)
+    }
+    return v
+}
+
+def protectToken() {
+    return propOrLocal("protect_token")
+}
+
+def protectProfile() {
+    def v = propOrLocal("protect_profile")
+    return (v == null || v.isEmpty()) ? "balanced" : v.trim()
+}
+
+def protectTimeoutMs() {
+    def v = propOrLocal("protect_timeout_ms")
+    if (v == null || v.isEmpty()) {
+        return 1800000L
+    }
+    return Long.parseLong(v.trim())
+}
+
+def protectHttpGet(String url) {
+    def conn = new URL(url).openConnection()
+    conn.setRequestMethod("GET")
+    conn.setConnectTimeout(15000)
+    conn.setReadTimeout(60000)
+    def token = protectToken()
+    if (token != null && !token.isEmpty()) {
+        conn.setRequestProperty("X-API-Token", token)
+    }
+    def code = conn.getResponseCode()
+    def stream = (code >= 200 && code < 300) ? conn.getInputStream() : conn.getErrorStream()
+    def text = stream != null ? stream.getText("UTF-8") : ""
+    return [code: code, text: text]
+}
+
+def protectHttpPostJson(String url, String jsonBody) {
+    def conn = new URL(url).openConnection()
+    conn.setRequestMethod("POST")
+    conn.setDoInput(true)
+    conn.setDoOutput(true)
+    conn.setConnectTimeout(30000)
+    conn.setReadTimeout(120000)
+    conn.setRequestProperty("Content-Type", "application/json; charset=UTF-8")
+    def token = protectToken()
+    if (token != null && !token.isEmpty()) {
+        conn.setRequestProperty("X-API-Token", token)
+    }
+    def os = conn.getOutputStream()
+    os.write(jsonBody.getBytes("UTF-8"))
+    os.flush()
+    os.close()
+    def code = conn.getResponseCode()
+    def stream = (code >= 200 && code < 300) ? conn.getInputStream() : conn.getErrorStream()
+    def text = stream != null ? stream.getText("UTF-8") : ""
+    return [code: code, text: text]
+}
+
+/** 加固请求 options：不传 keystore；指纹从「已正式签名」的输入 APK 自动提取。 */
+def protectBuildOptions() {
+    return [
+            profile         : protectProfile(),
+            protect_so      : true,
+            protect_so_mode : "safe",
+            so_decrypt_mode : "eager",
+            payment_auto_vmp: true
+    ]
+}
+
+def protectSdkDir() {
+    def sdk = getFromLocalProperties("sdk.dir")
+    if (sdk == null || sdk.trim().isEmpty()) {
+        throw new RuntimeException("未找到 sdk.dir，请在 local.properties 配置 Android SDK 路径")
+    }
+    def dir = new File(sdk.trim())
+    if (!dir.exists()) {
+        throw new RuntimeException("sdk.dir 不存在: " + dir.absolutePath)
+    }
+    return dir
+}
+
+def protectFindBuildToolsDir() {
+    def btRoot = new File(protectSdkDir(), "build-tools")
+    if (!btRoot.exists()) {
+        throw new RuntimeException("找不到 build-tools: " + btRoot.absolutePath)
+    }
+    File newest = null
+    btRoot.eachDir { File d ->
+        if (newest == null || d.name > newest.name) {
+            newest = d
+        }
+    }
+    if (newest == null) {
+        throw new RuntimeException("build-tools 目录为空: " + btRoot.absolutePath)
+    }
+    return newest
+}
+
+def protectFindApksigner() {
+    def bt = protectFindBuildToolsDir()
+    boolean win = System.getProperty("os.name", "").toLowerCase().contains("windows")
+    def bin = new File(bt, win ? "apksigner.bat" : "apksigner")
+    if (!bin.exists()) {
+        throw new RuntimeException("找不到 apksigner: " + bin.absolutePath)
+    }
+    return bin
+}
+
+def protectSigningProp(String... candidateKeys) {
+    for (String key : candidateKeys) {
+        def val = propOrLocal(key)
+        if (val != null && !val.trim().isEmpty()) {
+            return val.trim()
+        }
+    }
+    return null
+}
+
+def resolveProtectSigning() {
+    def ksOverride = protectSigningProp("protect_keystore")
+    File ksFile
+    if (ksOverride != null) {
+        ksFile = new File(ksOverride)
+    } else {
+        ksFile = rootProject.file("ks/app.jks")
+    }
+    def alias = protectSigningProp("protect_alias", "keyAlias", "key_alias", "KEY_ALIAS", "alias")
+    def storePass = protectSigningProp("protect_store_pass", "storePassword", "store_password", "STORE_PASSWORD", "keystore_password")
+    def keyPass = protectSigningProp("protect_key_pass", "keyPassword", "key_password", "KEY_PASSWORD")
+    if (keyPass == null || keyPass.isEmpty()) {
+        keyPass = storePass
+    }
+    if (!ksFile.exists()) {
+        throw new RuntimeException("本机再签 keystore 不存在: " + ksFile.absolutePath
+                + "（请放置 ks/app.jks，或配置 protect_keystore）")
+    }
+    if (alias == null || alias.isEmpty()) {
+        throw new RuntimeException("本机再签缺少 keyAlias（与 sign.gradle 相同，写在 local.properties）")
+    }
+    if (storePass == null || storePass.isEmpty()) {
+        throw new RuntimeException("本机再签缺少 storePassword（与 sign.gradle 相同，写在 local.properties）")
+    }
+    return [ksFile: ksFile, alias: alias, storePass: storePass, keyPass: keyPass]
+}
+
+def signProtectedApkLocally(File unsignedApk) {
+    def signing = resolveProtectSigning()
+    def ksFile = signing.ksFile
+    def alias = signing.alias
+    def storePass = signing.storePass
+    def keyPass = signing.keyPass
+
+    def signedName = unsignedApk.name.replaceAll(/-protected-unsigned\.apk$/i, "-protected.apk")
+    if (signedName == unsignedApk.name) {
+        signedName = unsignedApk.name.replaceAll(/\.apk$/i, "") + "-signed.apk"
+    }
+    def signedApk = new File(unsignedApk.parentFile, signedName)
+    def apksigner = protectFindApksigner()
+    println("[protect] 本机签名(复用 sign.gradle): ${unsignedApk.name} -> ${signedApk.name}")
+    println("[protect] ks=${ksFile.absolutePath} alias=${alias} apksigner=${apksigner.parentFile.name}")
+
+    def cmd = [
+            apksigner.absolutePath,
+            "sign",
+            "--ks", ksFile.absolutePath,
+            "--ks-key-alias", alias,
+            "--ks-pass", "pass:" + storePass,
+            "--key-pass", "pass:" + keyPass,
+            "--out", signedApk.absolutePath,
+            unsignedApk.absolutePath
+    ]
+    def pb = new ProcessBuilder(cmd)
+    pb.redirectErrorStream(true)
+    def proc = pb.start()
+    def log = proc.inputStream.getText("UTF-8")
+    def code = proc.waitFor()
+    if (log != null && log.trim()) {
+        println(log.trim())
+    }
+    if (code != 0) {
+        throw new RuntimeException("apksigner 签名失败 exit=${code}")
+    }
+    if (!signedApk.exists() || signedApk.length() == 0) {
+        throw new RuntimeException("签名输出不存在: " + signedApk.absolutePath)
+    }
+
+    def vCmd = [apksigner.absolutePath, "verify", "--verbose", signedApk.absolutePath]
+    def vPb = new ProcessBuilder(vCmd)
+    vPb.redirectErrorStream(true)
+    def vProc = vPb.start()
+    def vLog = vProc.inputStream.getText("UTF-8")
+    def vCode = vProc.waitFor()
+    if (vLog != null && vLog.trim()) {
+        println(vLog.trim())
+    }
+    if (vCode != 0) {
+        throw new RuntimeException("apksigner verify 失败 exit=${vCode}")
+    }
+    println("[protect] 本机签名完成: ${signedApk.absolutePath} (${signedApk.length()} bytes)")
+    return signedApk
+}
+
+def protectEnsureReady() {
+    def endpoint = protectEndpoint()
+    def r = protectHttpGet(endpoint + "/api/v1/health")
+    if (r.code != 200) {
+        throw new RuntimeException("加固服务不可用 HTTP ${r.code}: ${r.text}")
+    }
+    def resp = new JsonSlurper().parseText(r.text)
+    if (resp.code != 0) {
+        throw new RuntimeException("加固健康检查失败: " + (resp.message ?: r.text))
+    }
+    if (resp.data?.engine_ready != true) {
+        throw new RuntimeException("加固引擎未就绪: " + (resp.data?.engine_error ?: "unknown"))
+    }
+    println("[protect] 引擎就绪 @ ${endpoint} mode=${protectMode()}")
+}
+
+def protectPollUntilDone(String taskId) {
+    def endpoint = protectEndpoint()
+    def deadline = System.currentTimeMillis() + protectTimeoutMs()
+    while (System.currentTimeMillis() < deadline) {
+        def r = protectHttpGet(endpoint + "/api/v1/tasks/" + taskId)
+        if (r.code != 200) {
+            throw new RuntimeException("轮询加固任务失败 HTTP ${r.code}: ${r.text}")
+        }
+        def resp = new JsonSlurper().parseText(r.text)
+        def t = resp.data
+        if (t == null) {
+            throw new RuntimeException("轮询加固任务无 data: " + r.text)
+        }
+        def status = (t.status ?: "").toString().toLowerCase()
+        def pct = t.percent != null ? t.percent : 0
+        println("[protect] ${status} ${pct}% ${t.phase ?: ''} ${t.phase_message ?: ''}")
+        if (status == "completed") {
+            return t
+        }
+        if (status == "failed" || status == "canceled") {
+            throw new RuntimeException("加固失败: " + (t.error ?: status))
+        }
+        Thread.sleep(2000)
+    }
+    throw new RuntimeException("加固超时（>${protectTimeoutMs()}ms），task_id=" + taskId)
+}
+
+def protectViaLocalPath(File apk) {
+    def opts = protectBuildOptions()
+    def baseName = apk.name.replaceAll(/\.apk$/i, "")
+    def outputPath = new File(apk.parentFile, baseName + "-protected-unsigned.apk").absolutePath
+    def body = JsonOutput.toJson([
+            input_path : apk.absolutePath,
+            output_path: outputPath,
+            options    : opts
+    ])
+    println("[protect] local 提交（不传 keystore）: ${apk.absolutePath} -> ${outputPath}")
+    def r = protectHttpPostJson(protectEndpoint() + "/api/v1/tasks", body)
+    if (r.code < 200 || r.code >= 300) {
+        throw new RuntimeException("提交加固任务失败 HTTP ${r.code}: ${r.text}")
+    }
+    def resp = new JsonSlurper().parseText(r.text)
+    if (resp.code != 0 || resp.data?.task_id == null) {
+        throw new RuntimeException("提交加固任务失败: " + (resp.message ?: r.text))
+    }
+    def done = protectPollUntilDone(resp.data.task_id.toString())
+    def out = new File(done.output_path ?: outputPath)
+    if (!out.exists()) {
+        throw new RuntimeException("加固完成但输出文件不存在: " + out.absolutePath)
+    }
+    println("[protect] local 完成(未签名): ${out.absolutePath} (${out.length()} bytes) signed=${done.signed}")
+    return out
+}
+
+def protectViaUpload(File apk) {
+    def opts = protectBuildOptions()
+    def endpoint = protectEndpoint()
+    def url = endpoint + "/api/v1/tasks"
+    def boundary = "----ProtectBoundary" + System.currentTimeMillis()
+    def end = "\r\n"
+    def twoHyphens = "--"
+
+    println("[protect] upload 提交（不传 keystore）: ${apk.absolutePath}")
+    def conn = new URL(url).openConnection()
+    conn.setRequestMethod("POST")
+    conn.setDoInput(true)
+    conn.setDoOutput(true)
+    conn.setConnectTimeout(30000)
+    conn.setReadTimeout(600000)
+    conn.setRequestProperty("Content-Type", "multipart/form-data; boundary=" + boundary)
+    def token = protectToken()
+    if (token != null && !token.isEmpty()) {
+        conn.setRequestProperty("X-API-Token", token)
+    }
+
+    def os = conn.getOutputStream()
+    def writeUtf8 = { String s -> os.write(s.getBytes("UTF-8")) }
+
+    writeUtf8(twoHyphens + boundary + end)
+    writeUtf8("Content-Disposition: form-data; name=\"options\"" + end + end)
+    writeUtf8(JsonOutput.toJson(opts) + end)
+
+    writeUtf8(twoHyphens + boundary + end)
+    writeUtf8("Content-Disposition: form-data; name=\"file\"; filename=\"" + apk.name + "\"" + end)
+    writeUtf8("Content-Type: application/vnd.android.package-archive" + end + end)
+    def fis = new FileInputStream(apk)
+    byte[] bf = new byte[8192]
+    int len
+    while ((len = fis.read(bf)) != -1) {
+        os.write(bf, 0, len)
+    }
+    fis.close()
+    writeUtf8(end)
+    writeUtf8(twoHyphens + boundary + twoHyphens + end)
+    os.flush()
+    os.close()
+
+    def code = conn.getResponseCode()
+    def stream = (code >= 200 && code < 300) ? conn.getInputStream() : conn.getErrorStream()
+    def text = stream != null ? stream.getText("UTF-8") : ""
+    if (code < 200 || code >= 300) {
+        throw new RuntimeException("提交加固上传失败 HTTP ${code}: ${text}")
+    }
+    def resp = new JsonSlurper().parseText(text)
+    if (resp.code != 0 || resp.data?.task_id == null) {
+        throw new RuntimeException("提交加固上传失败: " + (resp.message ?: text))
+    }
+    def done = protectPollUntilDone(resp.data.task_id.toString())
+
+    def downloadUrl = done.download_url?.toString()
+    if (downloadUrl == null || downloadUrl.isEmpty()) {
+        downloadUrl = "/api/v1/tasks/" + resp.data.task_id + "/download"
+    }
+    if (!downloadUrl.startsWith("http")) {
+        downloadUrl = endpoint + downloadUrl
+    }
+
+    def baseName = apk.name.replaceAll(/\.apk$/i, "")
+    def out = new File(apk.parentFile, baseName + "-protected-unsigned.apk")
+    println("[protect] 下载加固包: ${downloadUrl} -> ${out.absolutePath}")
+
+    def dl = new URL(downloadUrl).openConnection()
+    dl.setRequestMethod("GET")
+    dl.setConnectTimeout(30000)
+    dl.setReadTimeout(600000)
+    if (token != null && !token.isEmpty()) {
+        dl.setRequestProperty("X-API-Token", token)
+    }
+    def dlCode = dl.getResponseCode()
+    if (dlCode < 200 || dlCode >= 300) {
+        def err = dl.getErrorStream()?.getText("UTF-8")
+        throw new RuntimeException("下载加固包失败 HTTP ${dlCode}: ${err}")
+    }
+    def inStream = dl.getInputStream()
+    def fos = new FileOutputStream(out)
+    byte[] buf = new byte[8192]
+    int n
+    while ((n = inStream.read(buf)) != -1) {
+        fos.write(buf, 0, n)
+    }
+    fos.close()
+    inStream.close()
+    if (!out.exists() || out.length() == 0) {
+        throw new RuntimeException("下载加固包为空: " + out.absolutePath)
+    }
+    println("[protect] upload 完成(未签名): ${out.absolutePath} (${out.length()} bytes) signed=${done.signed}")
+    return out
+}
+
+def maybeProtectApk(File apk, boolean isRelease) {
+    if (apk == null || !isRelease || !protectEnabled()) {
+        return apk
+    }
+    protectEnsureReady()
+    def unsigned = (protectMode() == "upload") ? protectViaUpload(apk) : protectViaLocalPath(apk)
+    return signProtectedApkLocally(unsigned)
 }
 
 
@@ -100,7 +532,11 @@ def uploadApk(boolean isRelease,Project porject) {
     def apk = null
     for (int i = apkDir.listFiles().length - 1; i >= 0; i--) {
         File file = apkDir.listFiles()[i]
-        if (file.name.endsWith(".apk")) {
+        def nameLower = file.name.toLowerCase()
+        if (file.name.endsWith(".apk")
+                && !file.name.endsWith("-unsigned.apk")
+                && !nameLower.endsWith("-protected.apk")
+                && !nameLower.endsWith("-protected-unsigned.apk")) {
             apk = file
             break
         }
@@ -108,6 +544,7 @@ def uploadApk(boolean isRelease,Project porject) {
     if (apk == null) {
         throw new RuntimeException("apk file not exists!")
     }
+    apk = maybeProtectApk(apk, isRelease)
 
     println "*************** start upload file ***************"
 

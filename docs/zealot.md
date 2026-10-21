@@ -71,10 +71,60 @@ zealot_token=用户页底部 API Key
 | `zealot_channel_key` | 是（BuildConfig） | `local.properties` | **各 module `ext.zealot_channel_key`** |
 | `zealot_token` | **否** | `local.properties` | `local.properties`（共享） |
 
+### Release 上传前加固（可选）
+
+对接本机 / 内网 [XopProtector protect-server](http://127.0.0.1:18052/)（默认 `:18052`）。**仅 Release** 变体会在上传前加固；Debug 跳过。
+
+全流程仍是一条 Gradle 任务：
+
+`clean → assemble（须已用正式证签名）→ 加固（不传 keystore）→ 本机 apksigner 再签 → 上传`
+
+加固服务只负责加固；证书指纹从**输入 APK 已有签名**自动提取；私钥只在打包机用于再签，不传给加固侧。
+
+在根工程 `local.properties` 增加（勿提交 git）：
+
+```properties
+protect_enabled=true
+protect_endpoint=http://127.0.0.1:18052
+# local=同机路径直传（零拷贝）；upload=multipart 上传后再下载未签名加固包
+protect_mode=local
+# protect_mode=upload
+
+# protect_profile=balanced
+# protect_token=
+# protect_timeout_ms=1800000
+
+# 本机再签默认复用 sign.gradle（无需再配 protect_keystore）：
+#   证书文件：ks/app.jks
+#   storePassword / keyAlias / keyPassword（与 assemble 相同）
+# 若需覆盖，可另设 protect_keystore / protect_alias / protect_store_pass [/ protect_key_pass]
+```
+
+| 配置项 | 说明 |
+|--------|------|
+| `protect_enabled` | `true` / `1` 开启；未配或 false 则不加固 |
+| `protect_endpoint` | 加固服务地址，默认 `http://127.0.0.1:18052` |
+| `protect_mode` | `local`：传本机 `input_path`；`upload`：上传 APK，完成后下载 `*-protected-unsigned.apk` |
+| 再签 | 默认 `ks/app.jks` + `storePassword` / `keyAlias` / `keyPassword`（同 `sign.gradle`） |
+| `protect_token` | 服务端启用 `-token` 时填写（请求头 `X-API-Token`） |
+| `protect_timeout_ms` | 轮询超时，默认 30 分钟 |
+
+产物：`*-protected-unsigned.apk`（加固未签）→ `*-protected.apk`（本机签完，用于上传）。找包时会跳过这两类文件。
+
+#### 模拟器 / 真机验收注意
+
+1. **优先用 arm64 真机**做加固包运行验收；发版流水线本身不依赖模拟器。  
+2. **x86_64 模拟器**：若输入 APK **没有** `lib/<abi>`，XopProtector 默认只嵌入 `armeabi-v7a` + `arm64-v8a` 壳，**不含 x86_64**。在 x86_64 模拟器上会走 ARM 翻译加载壳，易 native 崩溃。要在该模拟器验运行，输入包需自带 `lib/x86_64`（或保证加固产物含 `lib/x86_64/libprotector.so`）。  
+3. **勿在 Windows 上对 APK 全量解压再打包**（`jar xf` / `Expand-Archive` 等）。AGP 短名资源（如 `res/Hq.xml` 与 `res/hq.xml`）在大小写不敏感磁盘上会互相覆盖，表现为 `res/` 数量变少、`findViewById` 为 null（NPE）。需要改 zip 时用 Python `zipfile` 等**不解压到磁盘**的方式操作。  
+4. 联调记录见 [protect-test-report.md](protect-test-report.md)。
+
 配置后：
 
 1. 应用 module 自动依赖 `update-zealot`，启动约数秒后检查更新并弹窗  
-2. Android Studio Gradle 面板 → `uploadApk` → `uploadApkOf{Module}{Variant}` 一键 **clean → assemble → 上传**  
+2. Android Studio Gradle 面板 → `uploadApk` → `uploadApkOf{Module}{Variant}` 一键 **clean → assemble →（Release 可选加固+本机签名）→ 上传**  
+
+
+ 
 
 **混淆：** `update-zealot` 已通过 `consumer-rules.pro` 对 `**.BuildConfig` 做 keep（反射读取 `zealot_endpoint` / `zealot_channel_key`）。宿主开启 `minifyEnabled true` 时无需再手写；若自行接入且未依赖本库 consumer rules，请自行 keep：
 
