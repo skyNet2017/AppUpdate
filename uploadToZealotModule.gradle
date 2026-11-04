@@ -307,9 +307,9 @@ def signProtectedApkLocally(File unsignedApk) {
     def storePass = signing.storePass
     def keyPass = signing.keyPass
 
-    def signedName = unsignedApk.name.replaceAll(/-protected-unsigned\.apk$/i, "-protected.apk")
+    def signedName = unsignedApk.name.replaceAll(/(?i)-protected-unsigned\.apk$/, "-protected.apk")
     if (signedName == unsignedApk.name) {
-        signedName = unsignedApk.name.replaceAll(/\.apk$/i, "") + "-signed.apk"
+        signedName = unsignedApk.name.replaceAll(/(?i)\.apk$/, "") + "-signed.apk"
     }
     def signedApk = new File(unsignedApk.parentFile, signedName)
     def apksigner = protectFindApksigner()
@@ -402,7 +402,7 @@ def protectPollUntilDone(String taskId) {
 
 def protectViaLocalPath(File apk) {
     def opts = protectBuildOptions()
-    def baseName = apk.name.replaceAll(/\.apk$/i, "")
+    def baseName = apk.name.replaceAll(/(?i)\.apk$/, "")
     def outputPath = new File(apk.parentFile, baseName + "-protected-unsigned.apk").absolutePath
     def body = JsonOutput.toJson([
             input_path : apk.absolutePath,
@@ -490,7 +490,7 @@ def protectViaUpload(File apk) {
         downloadUrl = endpoint + downloadUrl
     }
 
-    def baseName = apk.name.replaceAll(/\.apk$/i, "")
+    def baseName = apk.name.replaceAll(/(?i)\.apk$/, "")
     def out = new File(apk.parentFile, baseName + "-protected-unsigned.apk")
     println("[protect] 下载加固包: ${downloadUrl} -> ${out.absolutePath}")
 
