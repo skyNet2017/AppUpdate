@@ -141,7 +141,7 @@ public class UpdateAppPgyer extends UpdateAppDefault {
                     public void run() {
                         PygerAppUpdateUtil.doUpdate();
                     }
-                },3200);
+                },1000);
             }
         });
         return "pyger updater";

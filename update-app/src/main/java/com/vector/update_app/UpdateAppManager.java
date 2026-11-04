@@ -33,6 +33,7 @@ import com.vector.update_app.service.DownloadService;
 import com.vector.update_app.utils.AppUpdateUtils;
 
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 
 /**
@@ -275,6 +276,14 @@ public class UpdateAppManager {
      * 跳转到更新页面
      */
     public void showDialogFragment() {
+        // 请求返回时原 Activity 可能已经 finish（启动页/引导页已关闭），
+        // 此时重新取当前栈顶的 FragmentActivity，避免更新弹窗直接丢失。
+        Activity host = resolveHostActivity();
+        if (host == null) {
+            LogUtils.w("没有可用的 FragmentActivity，跳过更新弹窗");
+            return;
+        }
+        mActivity = host;
 
         //校验
         if (notUpdate()) return;
@@ -284,26 +293,55 @@ public class UpdateAppManager {
             return;
         }
 
-        if (mActivity != null && !mActivity.isFinishing()) {
-            Bundle bundle = new Bundle();
-            //添加信息，
-            fillUpdateAppData();
-            bundle.putSerializable(INTENT_KEY, mUpdateApp);
-            if (mThemeColor != 0) {
-                bundle.putInt(THEME_KEY, mThemeColor);
-            }
-
-            if (mTopPic != 0) {
-                bundle.putInt(TOP_IMAGE_KEY, mTopPic);
-            }
-
-            UpdateDialogFragment
-                    .newInstance(bundle)
-                    .setUpdateDialogFragmentListener(mUpdateDialogFragmentListener)
-                    .show(((FragmentActivity) mActivity).getSupportFragmentManager(), "dialog");
-
+        Bundle bundle = new Bundle();
+        //添加信息，
+        fillUpdateAppData();
+        bundle.putSerializable(INTENT_KEY, mUpdateApp);
+        if (mThemeColor != 0) {
+            bundle.putInt(THEME_KEY, mThemeColor);
         }
 
+        if (mTopPic != 0) {
+            bundle.putInt(TOP_IMAGE_KEY, mTopPic);
+        }
+
+        UpdateDialogFragment
+                .newInstance(bundle)
+                .setUpdateDialogFragmentListener(mUpdateDialogFragmentListener)
+                .show(((FragmentActivity) host).getSupportFragmentManager(), "dialog");
+    }
+
+    /**
+     * 取当前可用的 FragmentActivity：优先栈顶，其次最初传入的 Activity，
+     * 最后从 ActivityUtils 的栈里找最近一个未 finish 的页面。
+     */
+    @Nullable
+    private Activity resolveHostActivity() {
+        Activity top = ActivityUtils.getTopActivity();
+        if (isUsableHost(top)) {
+            return top;
+        }
+        if (isUsableHost(mActivity)) {
+            return mActivity;
+        }
+        try {
+            List<Activity> activities = ActivityUtils.getActivityList();
+            for (int i = activities.size() - 1; i >= 0; i--) {
+                Activity activity = activities.get(i);
+                if (isUsableHost(activity)) {
+                    return activity;
+                }
+            }
+        } catch (Throwable t) {
+            LogUtils.w(t);
+        }
+        return null;
+    }
+
+    private static boolean isUsableHost(@Nullable Activity activity) {
+        return activity instanceof FragmentActivity
+                && !activity.isFinishing()
+                && !activity.isDestroyed();
     }
 
     /**

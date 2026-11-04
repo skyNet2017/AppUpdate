@@ -207,7 +207,7 @@ public class UpdateAppZealot extends UpdateAppDefault {
                         Log.i(TAG, "startup auto check update");
                         ZealotAppUpdateUtil.doUpdate();
                     }
-                }, 3200);
+                }, 1000);
             }
         });
         return "zealot updater";
