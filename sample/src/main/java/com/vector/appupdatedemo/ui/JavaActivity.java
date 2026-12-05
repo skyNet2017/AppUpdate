@@ -627,12 +627,11 @@ public class JavaActivity extends AppCompatActivity {
 
     public void pyger(View view) {
         // sample 已切到 Zealot；按钮名仍为 pyger 时走 Zealot 检查更新
-        ZealotAppUpdateUtil.doUpdate();
+        ZealotAppUpdateUtil.checkUpdateWithUi();
     }
 
     public void zealotUpdate(View view) {
-        Toast.makeText(this, "正在检查 Zealot 更新…", Toast.LENGTH_SHORT).show();
-        ZealotAppUpdateUtil.doUpdate();
+        ZealotAppUpdateUtil.checkUpdateWithUi();
     }
 
     public void updateMannual(View view) {

@@ -121,6 +121,11 @@ public class UpdateAppManager {
     private final static String UPDATE_APP_KEY = "UPDATE_APP_KEY";
     private static final String TAG = UpdateAppManager.class.getSimpleName();
 
+    /**
+     * 服务端检查成功但本地已是最新版本时，回调 {@link UpdateCallback#noNewApp(String)} 的标记。
+     */
+    public static final String NO_NEW_VERSION = "更新开关关闭";
+
     public static void setDefaultHttpImpl(HttpManager defaultHttpImpl) {
         UpdateAppManager.defaultHttpImpl = defaultHttpImpl;
     }
@@ -520,7 +525,7 @@ public class UpdateAppManager {
 
             } else {
                 LogUtils.w("更新配置的总开关关闭");
-                callback.noNewApp("更新开关关闭");
+                callback.noNewApp(NO_NEW_VERSION);
             }
         } catch (Exception ignored) {
             ignored.printStackTrace();
