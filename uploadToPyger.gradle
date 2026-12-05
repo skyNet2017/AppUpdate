@@ -489,7 +489,7 @@ gradle.addProjectEvaluationListener(new ProjectEvaluationListener() {
             maven { url 'https://jitpack.io' }
         }
         project.dependencies {
-            api 'com.github.skyNet2017.AppUpdate:update-pyger:5.0.4'
+            api 'com.github.skyNet2017.AppUpdate:update-pyger:5.0.5'
         }
         project.android{
             buildTypes.each{

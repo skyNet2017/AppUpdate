@@ -5,13 +5,13 @@
 ## 依赖
 
 ```groovy
-api 'com.github.skyNet2017.AppUpdate:update-pyger:5.0.4'
+api 'com.github.skyNet2017.AppUpdate:update-pyger:5.0.5'
 ```
 
 或使用默认封装：
 
 ```groovy
-api 'com.github.skyNet2017.AppUpdate:update-default:5.0.4'
+api 'com.github.skyNet2017.AppUpdate:update-default:5.0.5'
 ```
 
 ## 一键发布与更新脚本

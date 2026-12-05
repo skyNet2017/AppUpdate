@@ -2,6 +2,7 @@ package com.hss01248.update_zealot;
 
 import android.app.Activity;
 import android.app.ProgressDialog;
+import android.content.DialogInterface;
 import android.text.TextUtils;
 import android.util.Log;
 import android.widget.Toast;
@@ -27,8 +28,9 @@ import java.net.URLEncoder;
  * Zealot 6.2.x 的 /api/apps/latest 若带 release_version/build_version 会服务端 500，
  * 因此只传 channel_key，在客户端比较 versionCode。
  * <p>
- * 自动检查用 {@link #doUpdate()}（静默）；用户手动点击用 {@link #checkUpdateWithUi()}，
- * 会显示 loading，并在已是最新版本或检查失败时 Toast。
+ * 自动检查用 {@link #doUpdate()}（静默）；用户主动点击用 {@link #checkUpdateWithUi()}，
+ * 显示可取消的 loading，并在已是最新版本或检查失败时 Toast。
+ * 也可通过 {@link #doUpdate(boolean, boolean)} 自行控制 loading 与结果提示。
  */
 public class ZealotAppUpdateUtil {
 
@@ -41,14 +43,22 @@ public class ZealotAppUpdateUtil {
      * 自动检查更新：不显示 loading，也不提示结果。
      */
     public static void doUpdate() {
-        doUpdate(null, null, false, newLogExceptionHandler());
+        doUpdate(null, null, false, false, newLogExceptionHandler());
     }
 
     /**
-     * 手动检查更新：显示 loading；已是最新版本时 Toast“当前已是最新版本”，失败时提示重试。
+     * 手动检查更新：显示可取消的 loading；已是最新版本时 Toast“当前已是最新版本”，失败时提示重试。
      */
     public static void checkUpdateWithUi() {
-        doUpdate(null, null, true, newLogExceptionHandler());
+        doUpdate(null, null, true, true, newLogExceptionHandler());
+    }
+
+    /**
+     * 参数控制版本：主动点击按钮时建议 showLoading=true、toastResult=true；
+     * 启动/后台检查时传 false、false。
+     */
+    public static void doUpdate(boolean showLoading, boolean toastResult) {
+        doUpdate(null, null, showLoading, toastResult, newLogExceptionHandler());
     }
 
     /**
@@ -56,11 +66,15 @@ public class ZealotAppUpdateUtil {
      */
     public static void doUpdate(@Nullable String endpoint, @Nullable String channelKey,
                                 ExceptionHandler handler) {
-        doUpdate(endpoint, channelKey, false, handler);
+        doUpdate(endpoint, channelKey, false, false, handler);
     }
 
-    private static void doUpdate(@Nullable String endpoint, @Nullable String channelKey,
-                                 final boolean showUi, @Nullable ExceptionHandler handler) {
+    /**
+     * 完整参数：showLoading 控制“正在检查更新”对话框，toastResult 控制无新版本/失败提示。
+     */
+    public static void doUpdate(@Nullable String endpoint, @Nullable String channelKey,
+                                boolean showLoading, boolean toastResult,
+                                @Nullable ExceptionHandler handler) {
         String[] cfg = readBuildConfig();
         if (TextUtils.isEmpty(endpoint)) {
             endpoint = cfg[0];
@@ -74,7 +88,7 @@ public class ZealotAppUpdateUtil {
         if (TextUtils.isEmpty(channelKey)) {
             Log.w(TAG, "未配置 zealot_channel_key，无法发起更新请求");
             LogUtils.w("app更新->未配置 zealot_channel_key，无法发起更新请求");
-            if (showUi) {
+            if (toastResult) {
                 toast("检查更新失败：未配置更新渠道");
             }
             return;
@@ -92,7 +106,7 @@ public class ZealotAppUpdateUtil {
                 .handleException(handler == null ? newLogExceptionHandler() : handler)
                 .setHttpManager(new UpdateAppZealot())
                 .build();
-        manager.checkNewApp(new ZealotUpdateCallback(showUi));
+        manager.checkNewApp(new ZealotUpdateCallback(showLoading, toastResult));
     }
 
     private static ExceptionHandler newLogExceptionHandler() {
@@ -157,8 +171,16 @@ public class ZealotAppUpdateUtil {
                 try {
                     ProgressDialog dialog = new ProgressDialog(activity);
                     dialog.setMessage("正在检查更新…");
-                    dialog.setCancelable(false);
+                    // 允许返回键取消，避免网络慢时卡住用户
+                    dialog.setCancelable(true);
                     dialog.setCanceledOnTouchOutside(false);
+                    dialog.setOnCancelListener(new DialogInterface.OnCancelListener() {
+                        @Override
+                        public void onCancel(DialogInterface dialog) {
+                            Log.i(TAG, "检查更新 loading 已被用户取消");
+                            loadingDialog = null;
+                        }
+                    });
                     dialog.show();
                     loadingDialog = new WeakReference<>(dialog);
                 } catch (Throwable e) {
@@ -207,41 +229,45 @@ public class ZealotAppUpdateUtil {
 
     private static class ZealotUpdateCallback extends UpdateCallback {
 
-        private final boolean showUi;
+        private final boolean showLoading;
+        private final boolean toastResult;
 
-        ZealotUpdateCallback(boolean showUi) {
-            this.showUi = showUi;
+        ZealotUpdateCallback(boolean showLoading, boolean toastResult) {
+            this.showLoading = showLoading;
+            this.toastResult = toastResult;
         }
 
         @Override
         protected void onBefore() {
-            if (showUi) {
-                showLoading();
+            if (showLoading) {
+                ZealotAppUpdateUtil.showLoading();
             }
         }
 
         @Override
         protected void onAfter() {
-            if (showUi) {
-                dismissLoading();
+            if (showLoading) {
+                ZealotAppUpdateUtil.dismissLoading();
             }
         }
 
         @Override
         protected void hasNewApp(UpdateAppBean updateApp, UpdateAppManager updateAppManager) {
-            if (showUi) {
-                dismissLoading();
+            if (showLoading) {
+                ZealotAppUpdateUtil.dismissLoading();
             }
             super.hasNewApp(updateApp, updateAppManager);
         }
 
         @Override
         protected void noNewApp(String error) {
-            if (!showUi) {
+            if (showLoading) {
+                ZealotAppUpdateUtil.dismissLoading();
+            }
+            if (!toastResult) {
                 LogUtils.w(TAG + " noNewApp: " + error);
                 return;
             }
-            dismissLoading();
             if (UpdateAppManager.NO_NEW_VERSION.equals(error)) {
                 toast("当前已是最新版本");
             } else {
